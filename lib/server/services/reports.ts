@@ -30,6 +30,7 @@ import {
 } from "@/lib/contracts/reports";
 import { availableStock } from "@/lib/inventory-quantity";
 import { manilaDayBoundary } from "@/lib/manila-day";
+import { humanizePaymentMethod } from "@/lib/payment-methods";
 import { reportCapability } from "@/lib/contracts/roles";
 import { assertCapability, AuthorizationError, type AuthContext } from "@/lib/server/authorization";
 import { hasAllLocationAccess } from "@/lib/server/policy/access";
@@ -175,6 +176,30 @@ function optionLabel(rows: ReportOption[], id: string | undefined) {
   return rows.find((row) => row.id === id)?.label ?? id ?? "";
 }
 
+/**
+ * What a sales row was paid by.
+ *
+ * A direct sale is one receipt, so its own column is the answer. An order
+ * release is not: the row carries the whole order's value, which came in across
+ * every receipt the customer paid against that order, while `Sale.paymentMethod`
+ * names only the receipt the release itself collected -- and names "CASH" when
+ * it collected nothing at all, because the release form has no method to send
+ * then and the schema fills one in. An order settled entirely by GCash before
+ * release therefore read as Cash. The order's own receipts are what the money
+ * actually arrived as, so they are what this reports; an order that has
+ * collected nothing yet reports none rather than inventing one.
+ */
+function salePaymentMethods(sale: {
+  orderId: string | null;
+  paymentMethod: string;
+  order: { payments: Array<{ method: string }> } | null;
+}) {
+  if (!sale.orderId || !sale.order) return [sale.paymentMethod];
+  // A Set keeps the first time each method was collected and drops the repeats,
+  // so three cash instalments read as Cash rather than Cash, Cash, Cash.
+  return [...new Set(sale.order.payments.map((payment) => payment.method))];
+}
+
 function selectedFilters(query: ReportQuery, filters: Awaited<ReturnType<typeof options>>["filters"], range: ReturnType<typeof dateRange>) {
   const result: Array<{ label: string; value: string }> = [];
   if (range.dateFrom || range.dateTo) result.push({ label: "Date range", value: `${range.dateFrom ?? "Start"} to ${range.dateTo ?? "Today"}` });
@@ -184,7 +209,7 @@ function selectedFilters(query: ReportQuery, filters: Awaited<ReturnType<typeof 
   if (query.locationId) result.push({ label: "Location", value: query.type === "inventory-summary" && query.locationId === "all" ? "All authorized locations" : optionLabel(filters.locations, query.locationId) });
   if (query.salespersonId) result.push({ label: "Salesperson", value: optionLabel(filters.salespersons, query.salespersonId) });
   if (query.source) result.push({ label: "Source", value: humanize(query.source) });
-  if (query.paymentMethod) result.push({ label: "Payment method", value: humanize(query.paymentMethod) });
+  if (query.paymentMethod) result.push({ label: "Payment method", value: humanizePaymentMethod(query.paymentMethod) });
   if (query.search) result.push({ label: "Product search", value: query.search });
   if (query.brand) result.push({ label: "Brand", value: query.brand });
   if (query.productStatus) result.push({ label: "Product status", value: humanize(query.productStatus) });
@@ -487,7 +512,21 @@ export async function getReport(actor: AuthContext, rawQuery: unknown): Promise<
         locationId: scopedLocation,
         status: "POSTED",
         salespersonId: salespersonFilter,
-        paymentMethod: query.paymentMethod,
+        /*
+         * A direct sale is one receipt and carries its own method. An order
+         * release is matched on the order's receipts instead, because that is
+         * what the row reports: filtering the Sale's own column would both miss
+         * an order paid by GCash whose release collected nothing -- that column
+         * was defaulted to CASH -- and offer it under Cash.
+         */
+        ...(query.paymentMethod
+          ? {
+              OR: [
+                { orderId: null, paymentMethod: query.paymentMethod },
+                { order: { payments: { some: { status: "ACTIVE" as const, amount: { gt: 0 }, method: query.paymentMethod } } } },
+              ],
+            }
+          : {}),
         // A release writes a Sale with an orderId; a direct sale has none.
         ...(query.source === "DIRECT_SALE" ? { orderId: null } : {}),
         ...(query.source === "CUSTOMER_ORDER" ? { orderId: { not: null } } : {}),
@@ -509,7 +548,21 @@ export async function getReport(actor: AuthContext, rawQuery: unknown): Promise<
          * no order and so no recorded list price, and its discount column stays
          * out of the panel.
          */
-        order: { select: { lines: { select: { productItemCode: true, baseUnitPrice: true } } } },
+        order: {
+          select: {
+            lines: { select: { productItemCode: true, baseUnitPrice: true } },
+            /*
+             * What the order was actually paid by. Only receipts that collected
+             * money: the release of an order already settled writes a zero row,
+             * and a zero row has no method to report.
+             */
+            payments: {
+              where: { status: "ACTIVE", amount: { gt: 0 } },
+              select: { method: true },
+              orderBy: { collectedAt: "asc" },
+            },
+          },
+        },
       },
       orderBy: [{ soldAt: "desc" }, { id: "desc" }],
     });
@@ -554,7 +607,7 @@ export async function getReport(actor: AuthContext, rawQuery: unknown): Promise<
         salesperson: sale.salespersonName ?? "Not recorded",
         encoder: sale.postedBy.name,
         source: (sale.orderId ? "Order Release" : "Direct Sale") as "Direct Sale" | "Order Release",
-        paymentMethod: sale.paymentMethod,
+        paymentMethods: salePaymentMethods(sale),
         units: sale.lines.reduce((sum, line) => sum + line.quantity, 0),
         grossAmount: netAmount + discountAmount,
         discountAmount,

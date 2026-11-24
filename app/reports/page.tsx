@@ -11,6 +11,7 @@ import { SaleItemsCell } from "./sale-items-cell";
 import { TablePagination } from "@/components/table-pagination";
 import { useShellAccess } from "@/components/shell-access-context";
 import { hasCapability } from "@/lib/permissions";
+import { formatPaymentMethods } from "@/lib/payment-methods";
 import type { CapabilityId } from "@/lib/contracts/roles";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -432,7 +433,7 @@ function ReportView({ report }: { report: ReportResult }) {
         row.encoder,
         row.source,
         <SaleItemsCell key="items" items={row.items} receiptNumber={row.receiptIssued ? row.manualReceiptNumber : "(no receipt)"} source={row.source} branch={row.branch} customer={row.customer} total={row.netAmount} discountAmount={row.discountAmount} />,
-        row.paymentMethod,
+        formatPaymentMethods(row.paymentMethods),
         String(row.units),
         peso.format(row.grossAmount),
         peso.format(row.discountAmount),

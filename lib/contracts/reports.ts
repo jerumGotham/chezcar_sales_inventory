@@ -371,7 +371,16 @@ export type SalesReport = ReportMeta & {
     salesperson: string;
     encoder: string;
     source: "Direct Sale" | "Order Release";
-    paymentMethod: string;
+    /**
+     * Every method the money behind this row came in as, in the order it was
+     * collected. A direct sale is one receipt and so one method. An order
+     * release carries the whole order's value, which arrived across every
+     * receipt paid against that order, so it can carry several -- and none at
+     * all when the goods went out on credit. The Sale's own column names only
+     * the release receipt, and was defaulted to "CASH" when the release
+     * collected nothing, so it is not what this reports.
+     */
+    paymentMethods: string[];
     units: number;
     /** Before the order's discount; grossAmount - discountAmount = netAmount. */
     grossAmount: number;
