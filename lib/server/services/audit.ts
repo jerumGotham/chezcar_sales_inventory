@@ -10,6 +10,7 @@ import {
   type AuditTrailDto,
 } from "@/lib/contracts/audit";
 import { auditExemptUsers, isAuditExemptLabel } from "@/lib/server/audit-exempt";
+import { manilaDayRange } from "@/lib/manila-day";
 import { assertCapability, type AuthContext } from "@/lib/server/authorization";
 import { prisma } from "@/lib/server/prisma";
 
@@ -66,10 +67,35 @@ function entry(
   };
 }
 
+/**
+ * The window the filter asks for, as Manila calendar days.
+ *
+ * It used to be cut in UTC -- midnight to 23:59:59.999 of the typed day with a
+ * `Z` on the end -- which is 08:00 Manila to 08:00 the next morning. A fifth of
+ * the trail is written before 08:00, so "today" dropped everything logged
+ * before the shop opened and pulled in the following morning instead.
+ */
 function occurredAtFilter(query: AuditQuery) {
-  const gte = query.dateFrom ? new Date(`${query.dateFrom}T00:00:00.000Z`) : undefined;
-  const lte = query.dateTo ? new Date(`${query.dateTo}T23:59:59.999Z`) : undefined;
-  return gte || lte ? { gte, lte } : undefined;
+  return manilaDayRange(query.dateFrom, query.dateTo);
+}
+
+/**
+ * Whether an entry's own moment is inside the window.
+ *
+ * A derived source fetches a row when any one of its timestamps is in range --
+ * an order is read for its release, a transfer for its receipt -- and then
+ * writes an entry for every timestamp that row carries. Those other entries are
+ * dated whenever they happened, which is how an order created in October turned
+ * up under a filter set to one day in November. Each entry is kept or dropped
+ * on its own date, so a source cannot widen the window by being read through a
+ * different column.
+ */
+function withinRange(occurredAt: string, range: ReturnType<typeof occurredAtFilter>) {
+  if (!range) return true;
+  const at = new Date(occurredAt);
+  if (range.gte && at < range.gte) return false;
+  if (range.lt && at >= range.lt) return false;
+  return true;
 }
 
 async function inventoryEntries(range: ReturnType<typeof occurredAtFilter>) {
@@ -637,6 +663,7 @@ export async function getAuditTrail(
   );
   const rows = merged
     .filter((row) => !(row.id.startsWith("sale-posted-") && loggedPostings.has(row.reference)))
+    .filter((row) => withinRange(row.occurredAt, range))
     .filter((row) => !isAuditExemptLabel(exempt, row.actor))
     .filter((row) => !needle || `${row.action} ${row.actor} ${row.reference} ${row.location} ${row.details}`.toLowerCase().includes(needle))
     .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt));
