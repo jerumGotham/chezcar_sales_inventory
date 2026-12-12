@@ -37,6 +37,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useShellAccess } from "@/components/shell-access-context";
 import { getCustomerOrderActions, type CustomerOrderStatusCode } from "@/lib/customer-order-actions";
 import { hasCapability } from "@/lib/permissions";
+import { formatPaymentMethods } from "@/lib/payment-methods";
 import type {
   SaleRefundSummaryDto,
   SaleCorrectionRequestDto,
@@ -121,6 +122,7 @@ type DirectSaleRow = {
   discountAmount: number;
   amountPaid: number;
   paymentMethod: string;
+  paymentMethods: string[];
   status: string;
   postedAt: string;
   postedBy: string;
@@ -710,7 +712,7 @@ export default function CustomerOrdersPage() {
     salesperson: (sale) => sale.salesperson?.name,
     total: (sale) => sale.totalAmount,
     discount: (sale) => sale.discountAmount,
-    payment: (sale) => sale.paymentMethod,
+    payment: (sale) => formatPaymentMethods(sale.paymentMethods),
     review: (sale) => sale.reviewStatus,
     sold: (sale) => sale.soldAt,
     posted: (sale) => sale.postedAt,
@@ -1531,7 +1533,7 @@ export default function CustomerOrdersPage() {
                           ) : null}
                         </td>
                         <td className="px-5 py-4 text-sm text-muted-foreground">{formatPeso(sale.discountAmount)}</td>
-                        <td className="px-5 py-4 text-sm text-muted-foreground">{sale.paymentMethod}</td>
+                        <td className="px-5 py-4 text-sm text-muted-foreground">{formatPaymentMethods(sale.paymentMethods)}</td>
                         <td className="px-5 py-4 text-sm">
                           <div className="flex flex-col items-start gap-1">
                             <Badge className={sale.reviewStatus === "VERIFIED" ? getPaymentStatusBadgeClass("Paid") : getPaymentStatusBadgeClass("Partial")}>{sale.reviewStatus}</Badge>
@@ -1613,7 +1615,7 @@ export default function CustomerOrdersPage() {
                   <div><p className="text-muted-foreground">Customer</p><p className="font-medium">{selectedSale.customer}</p></div>
                   <div><p className="text-muted-foreground">Branch</p><p className="font-medium">{selectedSale.branch}</p></div>
                   <div><p className="text-muted-foreground">Salesperson</p><p className="font-medium">{selectedSale.salesperson?.name ?? "Not recorded (legacy)"}</p></div>
-                  <div><p className="text-muted-foreground">Payment</p><p className="font-medium">{selectedSale.paymentMethod}</p></div>
+                  <div><p className="text-muted-foreground">Payment</p><p className="font-medium">{formatPaymentMethods(selectedSale.paymentMethods)}</p></div>
                   <div><p className="text-muted-foreground">Sold on</p><p className="font-medium">{formatDate(selectedSale.soldAt)}</p></div>
                   <div><p className="text-muted-foreground">Encoded by</p><p className="font-medium">{formatDate(selectedSale.postedAt)} by {selectedSale.postedBy}</p></div>
                 </div>

@@ -33,7 +33,7 @@ export async function GET(request: Request) {
           customer: sale.customer,
           salesperson: sale.salesperson?.name ?? "Not recorded",
           encoder: sale.postedBy,
-          paymentMethod: sale.paymentMethod,
+          paymentMethods: sale.paymentMethods,
           reviewStatus: sale.reviewStatus,
           units: sale.lines.reduce((sum, line) => sum + line.quantity, 0),
           discountAmount: sale.discountAmount,

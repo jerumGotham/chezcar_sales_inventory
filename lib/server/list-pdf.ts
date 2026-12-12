@@ -1,5 +1,6 @@
 import "server-only";
 
+import { formatPaymentMethods } from "@/lib/payment-methods";
 import { createPdfBuilder, dateTime, humanize, money } from "@/lib/server/pdf-document";
 
 import type { InventoryApiResponse } from "@/lib/catalog";
@@ -142,7 +143,7 @@ export type DirectSalesExportRow = {
   customer: string;
   salesperson: string;
   encoder: string;
-  paymentMethod: string;
+  paymentMethods: string[];
   reviewStatus: string;
   units: number;
   discountAmount: number;
@@ -189,7 +190,7 @@ export async function createDirectSalesPdf(
     ...rows.map((row) => [
       `${row.manualReceiptNumber}\n${dateTime(row.postedAt)}`, row.reference, row.branch,
       `Customer: ${row.customer}\nSalesperson: ${row.salesperson}\nEncoder: ${row.encoder}`,
-      `${humanize(row.paymentMethod)}\n${humanize(row.reviewStatus)}`,
+      `${formatPaymentMethods(row.paymentMethods)}\n${humanize(row.reviewStatus)}`,
       String(row.units), money(row.discountAmount), money(row.totalAmount), money(row.amountPaid),
     ]),
     ["EXPORTED TOTAL", "", "", "", "", String(totals.units), money(totals.discount), money(totals.total), money(totals.paid)],

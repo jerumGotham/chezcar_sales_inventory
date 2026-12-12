@@ -643,14 +643,32 @@ export async function getCustomerHistory(actor: AuthContext, id: string) {
   const customer = await prisma.customer.findUnique({
     where: { id },
     include: {
-      sales: { where: { ...locationFilter, status: "POSTED" }, orderBy: { postedAt: "desc" }, include: { location: true, lines: true } },
+      sales: {
+        where: { ...locationFilter, status: "POSTED" },
+        orderBy: { postedAt: "desc" },
+        include: {
+          location: true,
+          lines: true,
+          // The order's own receipts, for the same reason the sales list reads
+          // them: a release that collected nothing stores CASH by default.
+          order: {
+            select: {
+              payments: {
+                where: { status: "ACTIVE", amount: { gt: 0 } },
+                select: { method: true },
+                orderBy: { collectedAt: "asc" },
+              },
+            },
+          },
+        },
+      },
       orders: { where: locationFilter, orderBy: { createdAt: "desc" }, include: { location: true, lines: true } },
     },
   });
   if (!customer) throw new CustomerSalesError("NOT_FOUND", "Customer not found", 404);
   return {
     customer: { id: customer.id, name: customer.name, mobile: customer.mobile, email: customer.email, address: customer.address, source: customer.source, notes: customer.notes, status: customer.status },
-    sales: customer.sales.map((sale) => ({ reference: sale.reference, receiptNumber: sale.manualReceiptNumber, date: sale.postedAt.toISOString(), branch: sale.location.name, total: sale.totalAmount.toNumber(), paymentMethod: sale.paymentMethod, lines: sale.lines.map((line) => ({ name: line.productName, quantity: line.quantity, unitPrice: line.unitPrice.toNumber() })) })),
+    sales: customer.sales.map((sale) => ({ reference: sale.reference, receiptNumber: sale.manualReceiptNumber, date: sale.postedAt.toISOString(), branch: sale.location.name, total: sale.totalAmount.toNumber(), paymentMethods: salePaymentMethods(sale), lines: sale.lines.map((line) => ({ name: line.productName, quantity: line.quantity, unitPrice: line.unitPrice.toNumber() })) })),
     orders: customer.orders.map((order) => ({ reference: order.reference, date: order.createdAt.toISOString(), branch: order.location.name, status: order.status, total: order.totalAmount.toNumber(), downpayment: order.downpaymentAmount.toNumber(), remaining: order.remainingBalance.toNumber(), releaseDate: order.expectedReleaseDate?.toISOString() ?? null, lines: order.lines.map((line) => ({ name: line.productName, quantity: line.quantity, unitPrice: line.finalUnitPrice.toNumber() })) })),
   };
 }
@@ -1802,6 +1820,20 @@ const SALE_INCLUDE = {
   customer: true,
   location: true,
   lines: true,
+  /*
+   * What the order behind a release was actually paid by. Only receipts that
+   * collected money: releasing an order that is already settled writes a zero
+   * ORDER_FINAL row, and a zero row has no method worth reporting.
+   */
+  order: {
+    select: {
+      payments: {
+        where: { status: "ACTIVE", amount: { gt: 0 } },
+        select: { method: true },
+        orderBy: { collectedAt: "asc" },
+      },
+    },
+  },
   accountingReview: { include: { extraPhotos: { select: { id: true }, orderBy: { createdAt: "asc" } } } },
   correctionRequests: {
     orderBy: { requestedAt: "desc" },
@@ -3182,9 +3214,35 @@ function parseReportedComparison(comparisonJson: string | null | undefined, name
   }
 }
 
+/**
+ * Every method the money behind a sale actually arrived as.
+ *
+ * `Sale.paymentMethod` names only the receipt the release itself collected, and
+ * names CASH when it collected nothing at all: an order settled in full before
+ * the goods go out leaves the release form with no method to send, and
+ * `releaseOrderSchema` fills one in. An order paid by GCash and Credit Card
+ * therefore read as Cash on the sales list. The order's own receipts are what
+ * the money arrived as, so they are what this reports; an order that has
+ * collected nothing reports none rather than inventing a method.
+ *
+ * Kept beside `paymentMethod` rather than replacing it, because Receipt
+ * Verification compares the encoded method against what Accounting read on the
+ * paper, and that comparison is about the stored column itself.
+ */
+function salePaymentMethods(sale: {
+  orderId: string | null;
+  paymentMethod: string;
+  order: { payments: Array<{ method: string }> } | null;
+}) {
+  if (!sale.orderId || !sale.order) return [sale.paymentMethod];
+  // A Set keeps the first time each method was collected and drops the repeats,
+  // so three cash instalments read as Cash rather than Cash, Cash, Cash.
+  return [...new Set(sale.order.payments.map((payment) => payment.method))];
+}
+
 function serializeSale(sale: Prisma.SaleGetPayload<{ include: typeof SALE_INCLUDE }>) {
   const namesByItemCode = new Map(sale.lines.map((line) => [line.productItemCode, line.productName]));
-  return { id: sale.id, reference: sale.reference, orderId: sale.orderId, source: sale.orderId ? "Customer Order" : "Direct Sale", manualReceiptNumber: sale.manualReceiptNumber, receiptBooklet: (sale as unknown as { receiptBooklet: string }).receiptBooklet ?? "", version: (sale as unknown as { version: number }).version ?? 1, branch: sale.location.name, branchId: sale.locationId, customer: sale.customer?.name ?? "Guest", totalAmount: serializeMoney(sale.totalAmount), discountAmount: serializeMoney(sale.discountAmount), amountPaid: serializeMoney(sale.amountPaid), paymentMethod: sale.paymentMethod, status: sale.status, postedAt: sale.postedAt.toISOString(), soldAt: (sale as unknown as { soldAt?: Date }).soldAt?.toISOString() ?? sale.postedAt.toISOString(), postedBy: sale.postedBy.name, reviewStatus: sale.accountingReview?.status ?? "UNVERIFIED", mismatchCategory: sale.accountingReview?.mismatchCategory ?? null, reviewNotes: sale.accountingReview?.notes ?? null, reportedComparison: parseReportedComparison(sale.accountingReview?.comparisonJson, namesByItemCode), branchResponse: sale.accountingReview?.branchResponse ?? null, branchResponseNote: sale.accountingReview?.branchResponseNote ?? null, branchReplacementReceiptNumber: sale.accountingReview?.branchReplacementReceiptNumber ?? null, branchRespondedAt: sale.accountingReview?.branchRespondedAt?.toISOString() ?? null, extraPhotoUrls: sale.accountingReview?.extraPhotos.map((photo) => receiptPhotoUrl(photo.id)) ?? [], receiptPhotoUrl: sale.accountingReview?.receiptPhotoKey ? `/api/accounting/receipts/${sale.id}/photo?v=${sale.accountingReview.evidenceUploadedAt?.getTime() ?? sale.accountingReview.receiptOcrAt?.getTime() ?? 0}` : null, receiptOcrStatus: sale.accountingReview?.receiptOcrStatus ?? null, receiptOcrDraft: parseReceiptOcrDraft(sale.accountingReview?.receiptOcrJson), receiptOcrError: sale.accountingReview?.receiptOcrError ?? null, receiptOcrAt: sale.accountingReview?.receiptOcrAt?.toISOString() ?? null, reviewedAt: sale.accountingReview?.reviewedAt?.toISOString() ?? null, resolutionAction: sale.accountingReview?.resolutionAction ?? null, resolutionNote: sale.accountingReview?.resolutionNote ?? null, resolvedAt: sale.accountingReview?.resolvedAt?.toISOString() ?? null, correctionOfId: sale.correctionOfId ?? null, refundedAmount: sale.refunds.reduce((sum, refund) => sum + refund.amount.toNumber(), 0), refunds: sale.refunds.map((refund) => ({ id: refund.id, reference: refund.reference, amount: serializeMoney(refund.amount), acknowledgementNumber: refund.acknowledgementNumber, reason: refund.reason, refundedBy: refund.refundedBy.name, refundedAt: refund.refundedAt.toISOString(), stockBranch: refund.stockLocation ? `${refund.stockLocation.code} - ${refund.stockLocation.name}` : null, lines: refund.lines.map((line) => ({ itemCode: line.productItemCode, name: line.productName, quantity: line.quantity, disposition: line.disposition })) })), lines: sale.lines.map((line) => ({ productId: line.productId, itemCode: line.productItemCode, name: line.productName, quantity: line.quantity, unitPrice: serializeMoney(line.unitPrice) })) };
+  return { id: sale.id, reference: sale.reference, orderId: sale.orderId, source: sale.orderId ? "Customer Order" : "Direct Sale", manualReceiptNumber: sale.manualReceiptNumber, receiptBooklet: (sale as unknown as { receiptBooklet: string }).receiptBooklet ?? "", version: (sale as unknown as { version: number }).version ?? 1, branch: sale.location.name, branchId: sale.locationId, customer: sale.customer?.name ?? "Guest", totalAmount: serializeMoney(sale.totalAmount), discountAmount: serializeMoney(sale.discountAmount), amountPaid: serializeMoney(sale.amountPaid), paymentMethod: sale.paymentMethod, paymentMethods: salePaymentMethods(sale), status: sale.status, postedAt: sale.postedAt.toISOString(), soldAt: (sale as unknown as { soldAt?: Date }).soldAt?.toISOString() ?? sale.postedAt.toISOString(), postedBy: sale.postedBy.name, reviewStatus: sale.accountingReview?.status ?? "UNVERIFIED", mismatchCategory: sale.accountingReview?.mismatchCategory ?? null, reviewNotes: sale.accountingReview?.notes ?? null, reportedComparison: parseReportedComparison(sale.accountingReview?.comparisonJson, namesByItemCode), branchResponse: sale.accountingReview?.branchResponse ?? null, branchResponseNote: sale.accountingReview?.branchResponseNote ?? null, branchReplacementReceiptNumber: sale.accountingReview?.branchReplacementReceiptNumber ?? null, branchRespondedAt: sale.accountingReview?.branchRespondedAt?.toISOString() ?? null, extraPhotoUrls: sale.accountingReview?.extraPhotos.map((photo) => receiptPhotoUrl(photo.id)) ?? [], receiptPhotoUrl: sale.accountingReview?.receiptPhotoKey ? `/api/accounting/receipts/${sale.id}/photo?v=${sale.accountingReview.evidenceUploadedAt?.getTime() ?? sale.accountingReview.receiptOcrAt?.getTime() ?? 0}` : null, receiptOcrStatus: sale.accountingReview?.receiptOcrStatus ?? null, receiptOcrDraft: parseReceiptOcrDraft(sale.accountingReview?.receiptOcrJson), receiptOcrError: sale.accountingReview?.receiptOcrError ?? null, receiptOcrAt: sale.accountingReview?.receiptOcrAt?.toISOString() ?? null, reviewedAt: sale.accountingReview?.reviewedAt?.toISOString() ?? null, resolutionAction: sale.accountingReview?.resolutionAction ?? null, resolutionNote: sale.accountingReview?.resolutionNote ?? null, resolvedAt: sale.accountingReview?.resolvedAt?.toISOString() ?? null, correctionOfId: sale.correctionOfId ?? null, refundedAmount: sale.refunds.reduce((sum, refund) => sum + refund.amount.toNumber(), 0), refunds: sale.refunds.map((refund) => ({ id: refund.id, reference: refund.reference, amount: serializeMoney(refund.amount), acknowledgementNumber: refund.acknowledgementNumber, reason: refund.reason, refundedBy: refund.refundedBy.name, refundedAt: refund.refundedAt.toISOString(), stockBranch: refund.stockLocation ? `${refund.stockLocation.code} - ${refund.stockLocation.name}` : null, lines: refund.lines.map((line) => ({ itemCode: line.productItemCode, name: line.productName, quantity: line.quantity, disposition: line.disposition })) })), lines: sale.lines.map((line) => ({ productId: line.productId, itemCode: line.productItemCode, name: line.productName, quantity: line.quantity, unitPrice: serializeMoney(line.unitPrice) })) };
 }
 
 function serializeSaleCorrectionRequest(request: {

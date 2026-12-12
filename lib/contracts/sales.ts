@@ -235,7 +235,19 @@ export type SaleDto = {
   totalAmount: number;
   discountAmount: number;
   amountPaid: number;
+  /**
+   * What the release itself collected. Defaults to CASH when it collected
+   * nothing, so it is the encoded value Receipt Verification compares against
+   * the paper -- not what to show a reader. Use `paymentMethods` for that.
+   */
   paymentMethod: z.infer<typeof paymentMethodSchema>;
+  /**
+   * Every method the money behind this sale actually came in as, in collection
+   * order. A direct sale carries its own one method; an order release carries
+   * the order's receipts, and an empty list means no receipt collected
+   * anything.
+   */
+  paymentMethods: string[];
   status: "POSTED" | "VOIDED";
   postedAt: string;
   soldAt: string;

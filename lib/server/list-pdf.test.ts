@@ -66,7 +66,7 @@ describe("list PDF exports", () => {
       {
         reference: "DS-0001", manualReceiptNumber: "0001", postedAt: "2026-09-18T01:00:00.000Z",
         branch: "Binan", customer: "Walk-in", salesperson: "Not recorded", encoder: "Test Encoder",
-        paymentMethod: "CASH", reviewStatus: "UNVERIFIED", units: 2, discountAmount: 50,
+        paymentMethods: ["GCASH", "CREDIT_CARD"], reviewStatus: "UNVERIFIED", units: 2, discountAmount: 50,
         totalAmount: 1950, amountPaid: 1950,
       },
     ], metadata);
